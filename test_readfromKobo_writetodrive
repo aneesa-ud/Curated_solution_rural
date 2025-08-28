@@ -1,0 +1,117 @@
+function sanitize(name) {
+  return (name || 'unknown').toString().replace(/[^\w\-]+/g, "_");
+}
+
+function getOrCreateSubfolder(parent, name) {
+  const folders = parent.getFoldersByName(name);
+  if (folders.hasNext()) return folders.next();
+  return parent.createFolder(name);
+}
+
+/**********************
+ * MAPPING
+ **********************/
+function mapRecordToSubmission(rec) {
+  return {
+    uniqueId: rec['group_business_details/uvr_id'] || 'UVR_UNKNOWN',
+    name: rec['group_zy0zg27/group_ss62k10/Vyapaari_Name'] || 'Unknown',
+    zone: rec['Survey_Details/Survey_Zone'] || 'zone_unknown',
+    phase: rec['Survey_Details/Project_Phase'] || 'phase_unknown',
+    raw: rec
+  };
+}
+
+/**********************
+ * SCORING (dummy)
+ **********************/
+function calculateScores(raw) {
+  let readiness = 0;
+  let viability = 0;
+
+  if (raw['group_business_details/Vyapaari_Educational_Qualifica']) readiness++;
+  if (raw['group_business_details/Smartphone_Access'] === 'yes') readiness++;
+  if (parseInt(raw['Primary_Business_Baseline_Deta/Monthly_Income_In_Rupees'] || 0) > 3000) viability++;
+  if (raw['group_zy0zg27/group_ss62k10/Vyapaari_Gender'] === 'female') viability++;
+
+  return {
+    readiness_score: readiness,
+    viability_score: viability
+  };
+}
+
+/**********************
+ * FILE CREATION
+ **********************/
+function createVyapaariFile(rootFolderId, phase, zone, vyName, uniqueId, baselineData, scores) {
+  const root = DriveApp.getFolderById(rootFolderId);
+  const p = getOrCreateSubfolder(root, sanitize(phase));
+  const z = getOrCreateSubfolder(p, sanitize(zone));
+  const v = getOrCreateSubfolder(z, sanitize(uniqueId + '_' + sanitize(vyName)));
+
+  const filename = uniqueId + '_' + (vyName || 'vyapaari');
+  let ss;
+  const files = v.getFilesByName(filename);
+  if (files.hasNext()) {
+    ss = SpreadsheetApp.open(files.next());
+  } else {
+    ss = SpreadsheetApp.create(filename);
+    const f = DriveApp.getFileById(ss.getId());
+    v.addFile(f);
+    try { DriveApp.getRootFolder().removeFile(f); } catch(e){}
+  }
+
+  const sh = ss.getSheets()[0];
+  sh.clear();
+
+  // Profile
+  sh.appendRow(['Vyapaari Profile']);
+  sh.appendRow(['Unique ID', uniqueId]);
+  sh.appendRow(['Name', vyName]);
+  sh.appendRow(['Phase', phase]);
+  sh.appendRow(['Zone', zone]);
+  sh.appendRow(['Generated On', new Date()]);
+  sh.appendRow(['']);
+
+  // Baseline dump
+  sh.appendRow(['Baseline Data']);
+  Object.keys(baselineData).forEach(function(k) {
+    sh.appendRow([k, baselineData[k]]);
+  });
+
+  // Scores
+  sh.appendRow(['']);
+  sh.appendRow(['Calculated Scores']);
+  Object.keys(scores).forEach(function(k) {
+    sh.appendRow([k, scores[k]]);
+  });
+
+  // Placeholder solutions
+  sh.appendRow(['']);
+  sh.appendRow(['Curated Solutions (placeholder)']);
+  sh.appendRow(['Solution Placeholder']);
+
+  return { ssId: ss.getId(), ssUrl: ss.getUrl(), folderUrl: v.getUrl() };
+}
+
+/**********************
+ * MAIN TEST RUNNER
+ **********************/
+function testProcessOneRecordFromKobo() {
+  const cfg = getConfig();
+
+  const url = cfg.KOBO_BASE_URL + cfg.KOBO_FORM_UID + '.json?limit=1';
+  const res = UrlFetchApp.fetch(url, { headers: { Authorization: 'Token ' + cfg.KOBO_TOKEN } });
+  const records = JSON.parse(res.getContentText());
+
+  if (!records.length) {
+    Logger.log('No records found.');
+    return;
+  }
+
+  const rec = records[0];
+  const sub = mapRecordToSubmission(rec);
+  const scores = calculateScores(sub.raw);
+
+  const fileInfo = createVyapaariFile(cfg.ROOT_FOLDER_ID, sub.phase, sub.zone, sub.name, sub.uniqueId, sub.raw, scores);
+  Logger.log("Test processed: " + fileInfo.ssUrl);
+}
